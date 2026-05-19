@@ -35,23 +35,24 @@ jobs:
           PATCH_INPUT: ${{ github.event.inputs.patch }}
         run: |
           python3 - <<'EOF' >> "$GITHUB_OUTPUT"
-          import os, re, yaml
-          with open("STIXbuild.yml") as f:
-              project = yaml.safe_load(f)
-          raw = str(project.get("names", {}).get(5, ""))
-          m = re.search(r"(\d+)\.(\d+)(?:\.(\d+))?", raw)
+          import os, re
+          # Top-level "names:" block, id 5 -> e.g. "Version 2.14".
+          text = open("STIXbuild.yml").read()
+          m = re.search(r"(?m)^\s{2}5:\s*Version\s*(\d+)\.(\d+)(?:\.(\d+))?", text)
           if not m:
-              raise SystemExit(f"Cannot parse version from STIXbuild.yml names[5]={raw!r}")
-          minor = m.group(2)
+              raise SystemExit("Cannot parse 'names: 5: Version X.Y' from STIXbuild.yml")
+          major, minor = m.group(1), m.group(2)
           patch = (os.environ.get("PATCH_INPUT") or m.group(3) or "").strip()
-          ver = f"STIX2_{minor}" + (f"_{patch}" if patch else "")
-          print(f"ver={ver}")
+          dotted = f"{major}.{minor}" + (f".{patch}" if patch else "")
+          print(f"title=Version {dotted}")
+          print(f"tag=v{dotted}")
+          print(f"prefix=STIX2_{minor}" + (f"_{patch}" if patch else ""))
           EOF
 
       - name: Package variants
         id: pkg
         env:
-          VER: ${{ steps.ver.outputs.ver }}
+          VER: ${{ steps.ver.outputs.prefix }}
         run: |
           set -euo pipefail
           SRC=output/STIXbuild
@@ -98,12 +99,13 @@ jobs:
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
-          VER: ${{ steps.ver.outputs.ver }}
+          TAG: ${{ steps.ver.outputs.tag }}
+          TITLE: ${{ steps.ver.outputs.title }}
           PRERELEASE: ${{ github.event.inputs.prerelease }}
         run: |
           set -euo pipefail
-          flags=(--title "$VER" --notes "Automated build of $VER.")
+          flags=(--title "$TITLE" --notes "Automated build of $TITLE.")
           if [ "$PRERELEASE" = "true" ]; then
             flags+=(--prerelease)
           fi
-          gh release create "$VER" "${flags[@]}" dist/*
+          gh release create "$TAG" "${flags[@]}" dist/*
