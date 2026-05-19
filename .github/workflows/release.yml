@@ -1,0 +1,109 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      patch:
+        description: "Patch number (optional, e.g. 1 -> STIX2_<minor>_1)"
+        required: false
+        default: ""
+      prerelease:
+        description: "Mark the GitHub release as a pre-release"
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+
+      - name: Build fonts
+        run: uv run build.py
+
+      - name: Derive version
+        id: ver
+        env:
+          PATCH_INPUT: ${{ github.event.inputs.patch }}
+        run: |
+          python3 - <<'EOF' >> "$GITHUB_OUTPUT"
+          import os, re, yaml
+          with open("STIXbuild.yml") as f:
+              project = yaml.safe_load(f)
+          raw = str(project.get("names", {}).get(5, ""))
+          m = re.search(r"(\d+)\.(\d+)(?:\.(\d+))?", raw)
+          if not m:
+              raise SystemExit(f"Cannot parse version from STIXbuild.yml names[5]={raw!r}")
+          minor = m.group(2)
+          patch = (os.environ.get("PATCH_INPUT") or m.group(3) or "").strip()
+          ver = f"STIX2_{minor}" + (f"_{patch}" if patch else "")
+          print(f"ver={ver}")
+          EOF
+
+      - name: Package variants
+        id: pkg
+        env:
+          VER: ${{ steps.ver.outputs.ver }}
+        run: |
+          set -euo pipefail
+          SRC=output/STIXbuild
+          DIST=dist
+          STAGE=stage
+          mkdir -p "$DIST"
+
+          # tirobuild FMTDIR = <BASE>[VF][WOFF|WOFF2], BASE in {TTF,OTF}.
+          # Classify each <Family>/<FMTDIR> into exactly one variant.
+          classify() {
+            case "$1" in
+              *VF*)    echo variable ;;
+              *WOFF2)  echo woff2 ;;
+              *WOFF)   echo woff ;;
+              TTF)     echo ttf ;;
+              OTF)     echo otf ;;
+              *)       echo "" ;;
+            esac
+          }
+
+          while IFS= read -r -d '' fmtdir; do
+            base="$(basename "$fmtdir")"
+            fam="$(basename "$(dirname "$fmtdir")")"
+            variant="$(classify "$base")"
+            [ -n "$variant" ] || { echo "WARN unclassified: $fmtdir" >&2; continue; }
+            mkdir -p "$STAGE/$variant/$fam"
+            cp -a "$fmtdir" "$STAGE/$variant/$fam/"
+          done < <(find "$SRC" -mindepth 2 -maxdepth 2 -type d -print0)
+
+          for vdir in "$STAGE"/*/; do
+            [ -d "$vdir" ] || continue
+            variant="$(basename "$vdir")"
+            tar -I "zstd -3 -T0" -C "$vdir" -cf "$PWD/$DIST/${VER}-${variant}.tar.zst" .
+            ( cd "$vdir" && zip -r -X -q "$OLDPWD/$DIST/${VER}-${variant}.zip" . )
+            echo "packed $variant"
+          done
+
+          cd "$DIST"
+          for f in *.tar.zst *.zip; do
+            [ -e "$f" ] || continue
+            sha256sum "$f" > "$f.sha256"
+          done
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VER: ${{ steps.ver.outputs.ver }}
+          PRERELEASE: ${{ github.event.inputs.prerelease }}
+        run: |
+          set -euo pipefail
+          flags=(--title "$VER" --notes "Automated build of $VER.")
+          if [ "$PRERELEASE" = "true" ]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "$VER" "${flags[@]}" dist/*
