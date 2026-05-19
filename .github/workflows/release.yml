@@ -22,6 +22,12 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+        with:
+          # Build needs only these; skip the large archive/ history & binaries.
+          sparse-checkout: |
+            tools
+            source
+          sparse-checkout-cone-mode: true
 
       - name: Set up uv
         uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
